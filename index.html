@@ -192,7 +192,7 @@
     <div class="container">
         <header class="no-print">
             <div>
-                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v93</span></h1>
+                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v94</span></h1>
                 <p>Análisis interno en tiempo real sin transferencia de datos.</p>
             </div>
             
@@ -240,6 +240,7 @@
                     <input type="text" id="inputBusqueda" oninput="filtrarDatos()" disabled placeholder="Cargue archivo..." style="cursor: not-allowed;"/>
                     <button id="btnCobranza" onclick="ejecutarReportarCobranza()" class="btn-reportar-cobranza">💰 Reportar Cobranza</button>
                     <a href="comprobante.html" class="btn-ocr-comprobante" onclick="return reportarConComprobante(event)" title="Abre el lector de comprobantes (foto/PDF con OCR)">📸 Reportar con Comprobante</a>
+                    <button id="btnCalculosPago" onclick="generarCalculosPago()" class="btn-reportar-cobranza" style="background-color:#7c3aed;border-color:#6d28d9" title="Genera un Excel con el historial de tasas (6 meses) y una plantilla para calcular pagos en $ (pones Bs y fecha, la tasa y el $ se calculan solos)">🧮 Cálculos de pago</button>
                     <button id="btnCalcularPagar" onclick="abrirCalculoPago()" class="btn-reportar-cobranza" style="display:none;background-color:#059669;border-color:#047857" title="Calcula el monto a pagar por factura: base a la tasa de hoy e IVA a la tasa de la factura">💵 Calcular a pagar (tasa de hoy)</button>
                 </div>
             </div>
@@ -2243,6 +2244,73 @@ function ejecutarEditarCobro() {
                 row('IVA (' + (especial ? '25%' : '100%') + ')', '$ ' + fmtNum(ivaU, 2), fmtNum(x.tasaF, 4), fmtFechaISO(x.fechaF), 'Bs ' + fmtNum(ivaBs, 2)) +
                 row('Total a pagar', '$ ' + fmtNum(totU, 2), '', '', 'Bs ' + fmtNum(totB, 2), tot) +
                 '</tbody></table></div>', totU: totU, totB: totB };
+        }
+
+        // ===== "Cálculos de pago": Excel con historial de tasas (6 meses) + plantilla con fórmulas =====
+        function excelSerial(iso) { const p = iso.split('-').map(Number); return Math.round((Date.UTC(p[0], p[1] - 1, p[2]) - Date.UTC(1899, 11, 30)) / 86400000); }
+
+        async function generarCalculosPago() {
+            const btn = document.getElementById('btnCalculosPago'); const lbl = btn ? btn.textContent : '';
+            if (btn) { btn.textContent = '🧮 Generando…'; btn.disabled = true; }
+            try {
+                try { await traerTasasDeGitHub(); } catch (e) {}
+                const hoyIso = isoDeFecha(new Date());
+                if (tasasPorFecha[hoyIso] == null) { try { await tasaDelDia(); } catch (e) {} }
+                let XS = null; try { XS = await cargarXlsxStyle(); } catch (e) { XS = null; }
+                const LIB = XS || (typeof XLSX !== 'undefined' ? XLSX : null);
+                if (!LIB) { alert('No se pudo preparar el Excel (recarga la página e intenta de nuevo).'); return; }
+                const styled = !!XS;
+                const thin = { style: 'thin', color: { rgb: '94A3B8' } };
+                const bAll = { top: thin, bottom: thin, left: thin, right: thin };
+
+                // --- Hoja "Tasas": últimos 6 meses (fecha + tasa USD) ---
+                const desde = new Date(); desde.setMonth(desde.getMonth() - 6);
+                const desdeIso = isoDeFecha(desde);
+                const keys = Object.keys(tasasPorFecha).filter(k => /^\d{4}-\d{2}-\d{2}$/.test(k) && k >= desdeIso).sort();
+                const aoaT = [['Fecha', 'Tasa (Bs/USD)']];
+                keys.forEach(k => aoaT.push([excelSerial(k), Number(tasasPorFecha[k])]));
+                const wsT = LIB.utils.aoa_to_sheet(aoaT);
+                wsT['!cols'] = [{ wch: 14 }, { wch: 16 }];
+                for (let r = 1; r < aoaT.length; r++) {
+                    const a = LIB.utils.encode_cell({ r: r, c: 0 }); if (wsT[a]) { wsT[a].t = 'n'; wsT[a].z = 'dd/mm/yyyy'; if (styled) wsT[a].s = { border: bAll, alignment: { horizontal: 'center' } }; }
+                    const b = LIB.utils.encode_cell({ r: r, c: 1 }); if (wsT[b]) { wsT[b].t = 'n'; wsT[b].z = '#,##0.0000'; if (styled) wsT[b].s = { border: bAll, alignment: { horizontal: 'right' } }; }
+                }
+                if (styled) ['A1', 'B1'].forEach(a => { if (wsT[a]) wsT[a].s = { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '0F766E' } }, border: bAll, alignment: { horizontal: 'center' } }; });
+
+                // --- Hoja "Cálculo de pago": plantilla con fórmulas ---
+                const NFILAS = 25;
+                const aoaC = [['Concepto', 'Monto Bs', 'Fecha', 'Tasa', 'Monto $']];
+                for (let i = 0; i < NFILAS; i++) aoaC.push(['', '', '', '', '']);
+                const wsC = LIB.utils.aoa_to_sheet(aoaC);
+                wsC['!cols'] = [{ wch: 26 }, { wch: 16 }, { wch: 13 }, { wch: 12 }, { wch: 14 }];
+                for (let i = 0; i < NFILAS; i++) {
+                    const r = i + 1, ex = r + 1; // ex = número de fila en Excel
+                    const addr = c => LIB.utils.encode_cell({ r: r, c: c });
+                    const cA = addr(0); wsC[cA] = wsC[cA] || { t: 's', v: '' };
+                    const cB = addr(1); wsC[cB] = wsC[cB] || { t: 's', v: '' }; wsC[cB].z = '#,##0.00';
+                    const cC = addr(2); wsC[cC] = wsC[cC] || { t: 's', v: '' }; wsC[cC].z = 'dd/mm/yyyy';
+                    wsC[addr(3)] = { t: 'n', z: '#,##0.0000', f: 'IF(C' + ex + '="","",IFERROR(VLOOKUP(C' + ex + ',Tasas!$A:$B,2,FALSE),"sin tasa"))' };
+                    wsC[addr(4)] = { t: 'n', z: '#,##0.00', f: 'IF(OR(B' + ex + '="",NOT(ISNUMBER(D' + ex + '))),"",B' + ex + '/D' + ex + ')' };
+                    if (styled) {
+                        wsC[cA].s = { border: bAll };
+                        wsC[cB].s = { border: bAll, fill: { fgColor: { rgb: 'FEF9C3' } }, alignment: { horizontal: 'right' } }; // entrada
+                        wsC[cC].s = { border: bAll, fill: { fgColor: { rgb: 'FEF9C3' } }, alignment: { horizontal: 'center' } }; // entrada
+                        wsC[addr(3)].s = { border: bAll, fill: { fgColor: { rgb: 'F1F5F9' } }, alignment: { horizontal: 'right' } };
+                        wsC[addr(4)].s = { border: bAll, fill: { fgColor: { rgb: 'F1F5F9' } }, font: { bold: true }, alignment: { horizontal: 'right' } };
+                    }
+                }
+                if (styled) ['A1', 'B1', 'C1', 'D1', 'E1'].forEach(a => { if (wsC[a]) wsC[a].s = { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '0F766E' } }, border: bAll, alignment: { horizontal: 'center' } }; });
+
+                const wb = LIB.utils.book_new();
+                LIB.utils.book_append_sheet(wb, wsC, 'Cálculo de pago');
+                LIB.utils.book_append_sheet(wb, wsT, 'Tasas');
+                LIB.writeFile(wb, 'Calculos_de_pago.xlsx');
+            } catch (e) {
+                console.error(e);
+                alert('No se pudo generar el Excel: ' + (e.message || e));
+            } finally {
+                if (btn) { btn.textContent = lbl; btn.disabled = false; }
+            }
         }
 
         let calcPagoEstado = null;   // { items, td, especial, clientes } del último cálculo (para Excel/PDF)
