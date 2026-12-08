@@ -192,7 +192,7 @@
     <div class="container">
         <header class="no-print">
             <div>
-                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v99</span></h1>
+                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v100</span></h1>
                 <p>Análisis interno en tiempo real sin transferencia de datos.</p>
             </div>
             
@@ -240,7 +240,7 @@
                     <input type="text" id="inputBusqueda" oninput="filtrarDatos()" disabled placeholder="Cargue archivo..." style="cursor: not-allowed;"/>
                     <button id="btnCobranza" onclick="ejecutarReportarCobranza()" class="btn-reportar-cobranza">💰 Reportar Cobranza</button>
                     <a href="comprobante.html" class="btn-ocr-comprobante" onclick="return reportarConComprobante(event)" title="Abre el lector de comprobantes (foto/PDF con OCR)">📸 Reportar con Comprobante</a>
-                    <button id="btnCalculosPago" onclick="generarCalculosPago()" class="btn-reportar-cobranza" style="background-color:#7c3aed;border-color:#6d28d9" title="Genera un Excel con el historial de tasas (6 meses) y una plantilla para calcular pagos en $ (pones Bs y fecha, la tasa y el $ se calculan solos)">🧮 Cálculos de pago</button>
+                    <button id="btnCalculosPago" onclick="generarCalculosPago()" class="btn-reportar-cobranza" style="background-color:#7c3aed;border-color:#6d28d9" title="Genera un Excel con el historial de tasas (último año) y una plantilla para calcular pagos en $ (pones Bs y fecha, la tasa y el $ se calculan solos)">🧮 Cálculos de pago</button>
                     <button id="btnCalcularPagar" onclick="abrirCalculoPago()" class="btn-reportar-cobranza" style="display:none;background-color:#059669;border-color:#047857" title="Calcula el monto a pagar por factura: base a la tasa de hoy e IVA a la tasa de la factura">💵 Calcular a pagar (tasa de hoy)</button>
                 </div>
             </div>
@@ -2246,7 +2246,7 @@ function ejecutarEditarCobro() {
                 '</tbody></table></div>', totU: totU, totB: totB };
         }
 
-        // ===== "Cálculos de pago": Excel con historial de tasas (6 meses) + plantilla con fórmulas =====
+        // ===== "Cálculos de pago": Excel con historial de tasas (último año) + plantilla con fórmulas =====
         function excelSerial(iso) { const p = iso.split('-').map(Number); return Math.round((Date.UTC(p[0], p[1] - 1, p[2]) - Date.UTC(1899, 11, 30)) / 86400000); }
 
         async function generarCalculosPago() {
@@ -2263,8 +2263,8 @@ function ejecutarEditarCobro() {
                 const thin = { style: 'thin', color: { rgb: '94A3B8' } };
                 const bAll = { top: thin, bottom: thin, left: thin, right: thin };
 
-                // --- Hoja "Tasas": últimos 6 meses (fecha + tasa USD) ---
-                const desde = new Date(); desde.setMonth(desde.getMonth() - 6);
+                // --- Hoja "Tasas": último año (fecha + tasa USD) ---
+                const desde = new Date(); desde.setFullYear(desde.getFullYear() - 1);
                 const desdeIso = isoDeFecha(desde);
                 const keys = Object.keys(tasasPorFecha).filter(k => /^\d{4}-\d{2}-\d{2}$/.test(k) && k >= desdeIso).sort();
                 const aoaT = [['Fecha', 'Tasa (Bs/USD)']];
