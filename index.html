@@ -192,7 +192,7 @@
     <div class="container">
         <header class="no-print">
             <div>
-                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v94</span></h1>
+                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v95</span></h1>
                 <p>Análisis interno en tiempo real sin transferencia de datos.</p>
             </div>
             
@@ -310,7 +310,7 @@
                 </div>
 
                 <div class="no-print" style="margin-bottom: 0.5rem;">
-                    <button onclick="window.print()" class="btn-print">💾 Guardar Reporte como PDF / Imprimir</button>
+                    <button onclick="exportarReporte()" class="btn-print">📊 Guardar Reporte como Excel / Imprimir PDF</button>
                 </div>
             </div>
 
@@ -2410,6 +2410,159 @@ function ejecutarEditarCobro() {
             ws['!merges'] = data.merges;
             const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Estado de cuenta');
             XLSX.writeFile(wb, nombre);
+        }
+
+        // ===================== Exportar el REPORTE COMPLETO =====================
+        // El botón pregunta: Excel (replica todas las tablas visibles) o Imprimir/PDF.
+        function exportarReporte() {
+            preguntarFormatoReporte().then(op => {
+                if (op === 'pdf') window.print();
+                else if (op === 'excel') generarReporteExcel();
+            });
+        }
+
+        // Modal con dos opciones. Devuelve Promise -> 'pdf' | 'excel' | null.
+        function preguntarFormatoReporte() {
+            return new Promise(resolve => {
+                const ov = document.createElement('div');
+                ov.className = 'no-print';
+                ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px';
+                const box = document.createElement('div');
+                box.style.cssText = 'background:#fff;border-radius:12px;max-width:390px;width:100%;padding:22px;box-shadow:0 10px 40px rgba(0,0,0,.3)';
+                box.innerHTML =
+                    '<h3 style="margin:0 0 6px;font-size:1.05rem;color:#0f172a">¿Cómo quieres guardar el reporte?</h3>' +
+                    '<p style="margin:0 0 16px;font-size:.82rem;color:#64748b;line-height:1.35">El Excel replica el reporte completo (facturas vencidas, por vencer y demás tablas, tal como se ven en pantalla).</p>' +
+                    '<div style="display:flex;flex-direction:column;gap:9px">' +
+                    '<button data-op="excel" style="padding:12px;border:none;border-radius:8px;background:#0f766e;color:#fff;font-weight:700;font-size:.9rem;cursor:pointer">📊 Guardar como Excel</button>' +
+                    '<button data-op="pdf" style="padding:12px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#0f172a;font-weight:700;font-size:.9rem;cursor:pointer">🖨️ Imprimir / Guardar como PDF</button>' +
+                    '<button data-op="cancel" style="padding:8px;border:none;border-radius:8px;background:transparent;color:#64748b;font-size:.82rem;cursor:pointer">Cancelar</button>' +
+                    '</div>';
+                ov.appendChild(box);
+                document.body.appendChild(ov);
+                const cerrar = (val) => { document.removeEventListener('keydown', esc); if (ov.parentNode) ov.parentNode.removeChild(ov); resolve(val); };
+                function esc(e) { if (e.key === 'Escape') cerrar(null); }
+                box.querySelectorAll('button').forEach(b => b.onclick = () => { const op = b.getAttribute('data-op'); cerrar(op === 'cancel' ? null : op); });
+                ov.onclick = (e) => { if (e.target === ov) cerrar(null); };
+                document.addEventListener('keydown', esc);
+            });
+        }
+
+        // Convierte texto con formato Bs. ("$ 1.234,56") a número. Devuelve null si no es numérico.
+        function numDesdeTexto(t) {
+            if (t == null) return null;
+            let s = String(t).replace(/[^0-9.,-]/g, '').trim();
+            if (!s || s === '-') return null;
+            const lc = s.lastIndexOf(','), ld = s.lastIndexOf('.');
+            if (lc > -1 && ld > -1) { s = lc > ld ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, ''); }
+            else if (lc > -1) { s = s.replace(/\./g, '').replace(',', '.'); }
+            else { s = s.replace(/\./g, ''); }
+            const n = parseFloat(s);
+            return isNaN(n) ? null : n;
+        }
+
+        // Lee el DOM del reporte y arma las filas (aoa) + metadatos de estilo.
+        function construirFilasReporte() {
+            const rows = [], merges = [];
+            const push = (vals, meta) => { rows.push({ vals: vals, meta: meta || 'data', numCols: [], headsRef: null }); return rows.length - 1; };
+
+            // Secciones = divs dentro de #vistaDatos que contienen una tabla.
+            const secciones = [];
+            document.querySelectorAll('#vistaDatos > div').forEach(div => {
+                const tabla = div.querySelector('table');
+                if (!tabla) return;
+                const te = div.querySelector('.tabla-header-flex > span');
+                secciones.push({ titulo: te ? te.textContent.trim() : '', tabla: tabla });
+            });
+            let maxCols = 2;
+            secciones.forEach(s => { const n = s.tabla.querySelectorAll('thead th').length; if (n > maxCols) maxCols = n; });
+            const fill = (arr) => { const a = arr.slice(); while (a.length < maxCols) a.push(''); return a; };
+
+            let r = push(fill(['REPORTE DE COBRANZA']), 'title'); merges.push({ s: { r: r, c: 0 }, e: { r: r, c: maxCols - 1 } });
+            const hoy = new Date();
+            r = push(fill(['Generado: ' + hoy.toLocaleDateString('es-VE') + ' ' + hoy.toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' })]), 'sub'); merges.push({ s: { r: r, c: 0 }, e: { r: r, c: maxCols - 1 } });
+            push(fill(['']), 'blank');
+
+            // Resumen (tarjetas superiores) si está visible.
+            const resumen = document.getElementById('resumenSuperior');
+            if (resumen && !resumen.classList.contains('hidden')) {
+                r = push(fill(['RESUMEN']), 'factTitle'); merges.push({ s: { r: r, c: 0 }, e: { r: r, c: maxCols - 1 } });
+                resumen.querySelectorAll('.caja-resumen').forEach(c => {
+                    const tit = c.querySelector('.caja-resumen-titulo');
+                    const mon = c.querySelector('.caja-resumen-monto');
+                    const sub = c.querySelector('.caja-resumen-subtxt');
+                    const label = (tit ? tit.textContent.trim() : '') + (sub ? ' ' + sub.textContent.trim() : '');
+                    const num = numDesdeTexto(mon ? mon.textContent : '');
+                    const idx = push(fill([label, num == null ? (mon ? mon.textContent.trim() : '') : num]), 'resumen');
+                    if (num != null) rows[idx].numCols = [1];
+                });
+                push(fill(['']), 'blank');
+            }
+
+            secciones.forEach(sec => {
+                const heads = Array.from(sec.tabla.querySelectorAll('thead th')).map(th => th.textContent.replace(/[¹²³]/g, '').trim());
+                const numericas = heads.map(h => /monto|iva|base|pagar|saldo|tasa|\$/i.test(h));
+                r = push(fill([sec.titulo]), 'factTitle'); merges.push({ s: { r: r, c: 0 }, e: { r: r, c: maxCols - 1 } });
+                push(fill(heads), 'header');
+                const trs = Array.from(sec.tabla.querySelectorAll('tbody tr')).filter(tr => getComputedStyle(tr).display !== 'none');
+                if (!trs.length) { push(fill(['(sin registros)']), 'data'); }
+                else {
+                    trs.forEach(tr => {
+                        const tds = Array.from(tr.children);
+                        if (tds.length === 1) { push(fill([tds[0].textContent.trim()]), 'data'); return; }
+                        const vals = [], numCols = [];
+                        for (let i = 0; i < heads.length; i++) {
+                            const txt = tds[i] ? tds[i].textContent.trim() : '';
+                            if (numericas[i]) { const num = numDesdeTexto(txt); if (num != null) { vals.push(num); numCols.push(i); continue; } }
+                            vals.push(txt);
+                        }
+                        const idx = push(fill(vals), 'data'); rows[idx].numCols = numCols; rows[idx].headsRef = heads;
+                    });
+                }
+                push(fill(['']), 'blank');
+            });
+
+            return { rows: rows, merges: merges, maxCols: maxCols };
+        }
+
+        async function generarReporteExcel() {
+            const vista = document.getElementById('vistaDatos');
+            if (!vista || vista.classList.contains('hidden')) { alert('Primero carga el archivo de cuentas por cobrar para generar el reporte.'); return; }
+            const data = construirFilasReporte();
+            const nombre = 'Reporte_Cobranza_' + new Date().toISOString().slice(0, 10) + '.xlsx';
+            let XS; try { XS = await cargarXlsxStyle(); } catch (e) { XS = null; }
+            const lib = XS || window.XLSX;
+            const ws = lib.utils.aoa_to_sheet(data.rows.map(r => r.vals));
+            const cols = []; for (let c = 0; c < data.maxCols; c++) cols.push({ wch: c === 0 ? 30 : 15 });
+            ws['!cols'] = cols;
+            ws['!merges'] = data.merges;
+            if (XS) {
+                const thin = { style: 'thin', color: { rgb: 'CBD5E1' } };
+                const bAll = { top: thin, bottom: thin, left: thin, right: thin };
+                data.rows.forEach((ro, ri) => {
+                    for (let ci = 0; ci < data.maxCols; ci++) {
+                        const addr = XS.utils.encode_cell({ r: ri, c: ci });
+                        if (!ws[addr]) ws[addr] = { t: 's', v: '' };
+                        const cell = ws[addr]; const m = ro.meta;
+                        const esNum = ro.numCols && ro.numCols.indexOf(ci) > -1;
+                        const alinea = { horizontal: ci === 0 ? 'left' : (esNum ? 'right' : 'center'), vertical: 'center' };
+                        if (m === 'title') cell.s = { font: { bold: true, sz: 15, color: { rgb: '0F172A' } }, alignment: { horizontal: 'left' } };
+                        else if (m === 'sub') cell.s = { font: { sz: 10, color: { rgb: '475569' } }, alignment: { horizontal: 'left' } };
+                        else if (m === 'blank') cell.s = {};
+                        else if (m === 'factTitle') cell.s = { font: { bold: true, sz: 11, color: { rgb: '0F172A' } }, fill: { fgColor: { rgb: 'E2E8F0' } }, alignment: { horizontal: 'left' } };
+                        else if (m === 'header') cell.s = { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '0F766E' } }, border: bAll, alignment: { horizontal: ci === 0 ? 'left' : 'center', vertical: 'center' } };
+                        else if (m === 'resumen') { cell.s = { border: bAll, alignment: alinea }; if (ci === 0) cell.s.font = { bold: true }; }
+                        else cell.s = { border: bAll, alignment: alinea };
+                        if (esNum && typeof cell.v === 'number') { cell.t = 'n'; cell.s.numFmt = (ro.headsRef && /tasa/i.test(ro.headsRef[ci] || '')) ? '#,##0.0000' : '#,##0.00'; }
+                    }
+                });
+            } else {
+                data.rows.forEach((ro, ri) => (ro.numCols || []).forEach(ci => {
+                    const addr = lib.utils.encode_cell({ r: ri, c: ci });
+                    if (ws[addr] && typeof ws[addr].v === 'number') { ws[addr].t = 'n'; ws[addr].z = '#,##0.00'; }
+                }));
+            }
+            const wb = lib.utils.book_new(); lib.utils.book_append_sheet(wb, ws, 'Reporte de Cobranza');
+            lib.writeFile(wb, nombre);
         }
 
         function descargarCalcPDF() {
