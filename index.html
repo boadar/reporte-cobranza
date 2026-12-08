@@ -192,7 +192,7 @@
     <div class="container">
         <header class="no-print">
             <div>
-                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v98</span></h1>
+                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v99</span></h1>
                 <p>Análisis interno en tiempo real sin transferencia de datos.</p>
             </div>
             
@@ -2473,7 +2473,7 @@ function ejecutarEditarCobro() {
             const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
             const recs = [];
             (datosFiltradosUltimo || []).forEach(fila => {
-                const cliente = fila['Denominación social'];
+                const cliente = String(fila['Denominación social'] || '').replace(/^\s*["'“”]+|["'“”]+\s*$/g, '').trim();
                 const nro = String(fila['Numero de Factura'] || '').trim();
                 if (!cliente || !nro) return;
                 const tipo = String(fila['Tipo de documento'] || '').trim().toUpperCase();
@@ -2497,7 +2497,7 @@ function ejecutarEditarCobro() {
                     const esVenc = clon && estatus === 'PENDIENTE' && clon.getTime() < hoy.getTime();
                     categoria = esVenc ? 'VENC' : 'PORVENC';
                 }
-                recs.push({ anio, categoria, cliente: String(cliente), codigo, secretario, nro, fvStr, fecha: fv, estatus: estatus || 'PENDIENTE', obs, base, iva, monto: montoOrig, porPagar });
+                recs.push({ anio, categoria, cliente, codigo, secretario, nro, fvStr, fecha: fv, estatus: estatus || 'PENDIENTE', obs, base, iva, monto: montoOrig, porPagar });
             });
             // Contexto del filtro -> título y nombre de archivo
             const term = (document.getElementById('inputBusqueda') ? document.getElementById('inputBusqueda').value : '').trim();
@@ -2534,7 +2534,7 @@ function ejecutarEditarCobro() {
             const pref = tipoFiltro === 'cliente' ? 'Cliente: ' : tipoFiltro === 'vendedor' ? 'Vendedor: ' : '';
             const codSub = (tipoFiltro === 'cliente') ? codigosDe(recs) : '';
             const vendSub = (tipoFiltro === 'cliente') ? vendoresDe(recs) : '';
-            const etiquetaSub = (codSub ? codSub + ' ' : '') + etiqueta + (vendSub ? ' - Vendedor: ' + vendSub : '');
+            const etiquetaSub = (codSub ? codSub + ' - ' : '') + etiqueta + (vendSub ? ' - Vendedor: ' + vendSub : '');
             r = push([pref + etiquetaSub + '   ·   Año ' + anio + '   ·   Generado ' + new Date().toLocaleDateString('es-VE')], 'sub'); mergeFull(r);
             push([''], 'blank');
 
@@ -2558,7 +2558,7 @@ function ejecutarEditarCobro() {
                     Object.keys(porCliente).sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' })).forEach(cli => {
                         const vendCli = vendoresDe(porCliente[cli]);
                         const codCli = codigosDe(porCliente[cli]);
-                        r = push(['👤 ' + (codCli ? codCli + ' ' : '') + cli + (vendCli ? ' - Vendedor: ' + vendCli : '')], 'clienteHdr'); mergeFull(r);
+                        r = push(['👤 ' + (codCli ? codCli + ' - ' : '') + cli + (vendCli ? ' - Vendedor: ' + vendCli : '')], 'clienteHdr'); mergeFull(r);
                         const sumCli = {}; cfg.num.forEach(ci => sumCli[ci] = 0);
                         porCliente[cli].slice().sort(ordenFechaAsc).forEach(rec => { cfg.num.forEach(ci => sumCli[ci] += (Number(rec[cfg.campos[ci]]) || 0)); pintar(rec); });
                         const subVals = []; subVals[0] = 'Subtotal — ' + cli; cfg.num.forEach(ci => subVals[ci] = sumCli[ci]);
@@ -2622,7 +2622,31 @@ function ejecutarEditarCobro() {
                 lib.utils.book_append_sheet(wb, ws, hoja);
             });
             const slug = (info.etiqueta || 'General').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'General';
-            lib.writeFile(wb, 'Cobranza_' + slug + '_' + new Date().toISOString().slice(0, 10) + '.xlsx');
+            const nombre = 'Cobranza_' + slug + '_' + new Date().toISOString().slice(0, 10) + '.xlsx';
+            // Congelar las primeras 5 filas (titulo, subtitulo, titulo de seccion y encabezado de columnas)
+            // para que los clientes (fila 6 en adelante) se desplacen bajo ese encabezado fijo.
+            // xlsx-js-style no escribe paneles congelados, asi que inyectamos el <pane> en el XML con JSZip.
+            try {
+                if (typeof JSZip === 'undefined') throw new Error('sin JSZip');
+                const buf = lib.write(wb, { bookType: 'xlsx', type: 'array' });
+                const zip = await JSZip.loadAsync(buf);
+                const paneXml = '<pane ySplit="5" topLeftCell="A6" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A6" sqref="A6"/>';
+                const hojas = Object.keys(zip.files).filter(f => /^xl\/worksheets\/sheet\d+\.xml$/.test(f));
+                for (const fn of hojas) {
+                    let xml = await zip.file(fn).async('string');
+                    if (xml.indexOf('<pane ') !== -1) continue;
+                    xml = xml.replace(/<sheetView\b([^>]*)\/>/, '<sheetView$1>' + paneXml + '</sheetView>');
+                    if (xml.indexOf('<pane ') === -1) xml = xml.replace(/(<sheetView\b[^>]*>)/, '$1' + paneXml);
+                    zip.file(fn, xml);
+                }
+                const blob = await zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a'); a.href = url; a.download = nombre;
+                document.body.appendChild(a); a.click(); document.body.removeChild(a);
+                setTimeout(() => URL.revokeObjectURL(url), 2000);
+            } catch (e) {
+                lib.writeFile(wb, nombre); // respaldo: descarga sin congelar si algo falla
+            }
         }
 
         function descargarCalcPDF() {
