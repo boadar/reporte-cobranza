@@ -192,7 +192,7 @@
     <div class="container">
         <header class="no-print">
             <div>
-                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v95</span></h1>
+                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v96</span></h1>
                 <p>Análisis interno en tiempo real sin transferencia de datos.</p>
             </div>
             
@@ -2460,109 +2460,160 @@ function ejecutarEditarCobro() {
             return isNaN(n) ? null : n;
         }
 
-        // Lee el DOM del reporte y arma las filas (aoa) + metadatos de estilo.
-        function construirFilasReporte() {
-            const rows = [], merges = [];
-            const push = (vals, meta) => { rows.push({ vals: vals, meta: meta || 'data', numCols: [], headsRef: null }); return rows.length - 1; };
+        // Monto desde un campo crudo del Excel original (misma limpieza que usa la app en pantalla).
+        function montoCampo(v) { const n = parseFloat(String(v == null ? '' : v).replace(/[^0-9.-]/g, '')); return isNaN(n) ? 0 : n; }
+        // Orden ascendente por fecha de vencimiento (más antigua primero; sin fecha al final).
+        function ordenFechaAsc(a, b) { if (!a.fecha && !b.fecha) return 0; if (!a.fecha) return 1; if (!b.fecha) return -1; return a.fecha.getTime() - b.fecha.getTime(); }
 
-            // Secciones = divs dentro de #vistaDatos que contienen una tabla.
-            const secciones = [];
-            document.querySelectorAll('#vistaDatos > div').forEach(div => {
-                const tabla = div.querySelector('table');
-                if (!tabla) return;
-                const te = div.querySelector('.tabla-header-flex > span');
-                secciones.push({ titulo: te ? te.textContent.trim() : '', tabla: tabla });
-            });
-            let maxCols = 2;
-            secciones.forEach(s => { const n = s.tabla.querySelectorAll('thead th').length; if (n > maxCols) maxCols = n; });
-            const fill = (arr) => { const a = arr.slice(); while (a.length < maxCols) a.push(''); return a; };
-
-            let r = push(fill(['REPORTE DE COBRANZA']), 'title'); merges.push({ s: { r: r, c: 0 }, e: { r: r, c: maxCols - 1 } });
-            const hoy = new Date();
-            r = push(fill(['Generado: ' + hoy.toLocaleDateString('es-VE') + ' ' + hoy.toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' })]), 'sub'); merges.push({ s: { r: r, c: 0 }, e: { r: r, c: maxCols - 1 } });
-            push(fill(['']), 'blank');
-
-            // Resumen (tarjetas superiores) si está visible.
-            const resumen = document.getElementById('resumenSuperior');
-            if (resumen && !resumen.classList.contains('hidden')) {
-                r = push(fill(['RESUMEN']), 'factTitle'); merges.push({ s: { r: r, c: 0 }, e: { r: r, c: maxCols - 1 } });
-                resumen.querySelectorAll('.caja-resumen').forEach(c => {
-                    const tit = c.querySelector('.caja-resumen-titulo');
-                    const mon = c.querySelector('.caja-resumen-monto');
-                    const sub = c.querySelector('.caja-resumen-subtxt');
-                    const label = (tit ? tit.textContent.trim() : '') + (sub ? ' ' + sub.textContent.trim() : '');
-                    const num = numDesdeTexto(mon ? mon.textContent : '');
-                    const idx = push(fill([label, num == null ? (mon ? mon.textContent.trim() : '') : num]), 'resumen');
-                    if (num != null) rows[idx].numCols = [1];
-                });
-                push(fill(['']), 'blank');
-            }
-
-            secciones.forEach(sec => {
-                const heads = Array.from(sec.tabla.querySelectorAll('thead th')).map(th => th.textContent.replace(/[¹²³]/g, '').trim());
-                const numericas = heads.map(h => /monto|iva|base|pagar|saldo|tasa|\$/i.test(h));
-                r = push(fill([sec.titulo]), 'factTitle'); merges.push({ s: { r: r, c: 0 }, e: { r: r, c: maxCols - 1 } });
-                push(fill(heads), 'header');
-                const trs = Array.from(sec.tabla.querySelectorAll('tbody tr')).filter(tr => getComputedStyle(tr).display !== 'none');
-                if (!trs.length) { push(fill(['(sin registros)']), 'data'); }
+        // Reúne SOLO lo pendiente desde los datos filtrados reales (no el DOM), con misma
+        // clasificación y montos que la vista. Devuelve registros + contexto del filtro.
+        function recolectarPendientes() {
+            const vista = document.getElementById('vistaDatos');
+            if (!vista || vista.classList.contains('hidden')) { alert('Primero carga el archivo de cuentas por cobrar.'); return null; }
+            const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+            const recs = [];
+            (datosFiltradosUltimo || []).forEach(fila => {
+                const cliente = fila['Denominación social'];
+                const nro = String(fila['Numero de Factura'] || '').trim();
+                if (!cliente || !nro) return;
+                const tipo = String(fila['Tipo de documento'] || '').trim().toUpperCase();
+                const estatus = String(fila['ESTATUS'] || '').trim().toUpperCase();
+                const obs = String(fila['Observacion'] || '').trim();
+                const montoOrig = montoCampo(fila['Total Fac X Pagar']);
+                const base = montoCampo(fila['Base']);
+                const iva = montoCampo(fila['IVA']);
+                const fv = parsearFechaSegura(fila['Fecha de Ven']);
+                const anio = fv ? String(fv.getFullYear()) : 'Sin fecha';
+                const fvStr = fv ? (String(fv.getDate()).padStart(2, '0') + '-' + String(fv.getMonth() + 1).padStart(2, '0') + '-' + fv.getFullYear()) : 'N/A';
+                const abono = (pagosAbonadosEnSesion[nro] || 0) + (cobranzasReportadas[nro] || 0);
+                let porPagar = montoOrig - abono; if (porPagar < 0) porPagar = 0;
+                let categoria;
+                if (tipo.includes('CRÉDITO') || tipo === 'NC') categoria = 'NC';
+                else if (estatus === 'PENDIENTE' && Math.abs(montoOrig) < 0.01) categoria = 'PEND';
                 else {
-                    trs.forEach(tr => {
-                        const tds = Array.from(tr.children);
-                        if (tds.length === 1) { push(fill([tds[0].textContent.trim()]), 'data'); return; }
-                        const vals = [], numCols = [];
-                        for (let i = 0; i < heads.length; i++) {
-                            const txt = tds[i] ? tds[i].textContent.trim() : '';
-                            if (numericas[i]) { const num = numDesdeTexto(txt); if (num != null) { vals.push(num); numCols.push(i); continue; } }
-                            vals.push(txt);
-                        }
-                        const idx = push(fill(vals), 'data'); rows[idx].numCols = numCols; rows[idx].headsRef = heads;
-                    });
+                    const clon = fv ? new Date(fv.getTime()) : null; if (clon) clon.setHours(0, 0, 0, 0);
+                    const esVenc = clon && estatus === 'PENDIENTE' && clon.getTime() < hoy.getTime();
+                    categoria = esVenc ? 'VENC' : 'PORVENC';
                 }
-                push(fill(['']), 'blank');
+                recs.push({ anio, categoria, cliente: String(cliente), nro, fvStr, fecha: fv, estatus: estatus || 'PENDIENTE', obs, base, iva, monto: montoOrig, porPagar });
+            });
+            // Contexto del filtro -> título y nombre de archivo
+            const term = (document.getElementById('inputBusqueda') ? document.getElementById('inputBusqueda').value : '').trim();
+            const vend = document.getElementById('selectSecretario') ? document.getElementById('selectSecretario').value : 'TODO';
+            const clientesUnicos = Array.from(new Set(recs.map(r => r.cliente)));
+            let etiqueta, tipoFiltro;
+            if (term) { tipoFiltro = 'cliente'; etiqueta = (clientesUnicos.length === 1) ? clientesUnicos[0] : term; }
+            else if (vend && vend !== 'TODO') { tipoFiltro = 'vendedor'; etiqueta = vend; }
+            else { tipoFiltro = 'general'; etiqueta = 'General'; }
+            const anios = Array.from(new Set(recs.map(r => r.anio))).sort((a, b) => (a === 'Sin fecha') - (b === 'Sin fecha') || a.localeCompare(b));
+            return { recs: recs, etiqueta: etiqueta, tipoFiltro: tipoFiltro, multiCliente: clientesUnicos.length > 1, anios: anios };
+        }
+
+        // Config de columnas por sección (solo lo pendiente).
+        const CFG_REPORTE = {
+            VENC:    { nom: 'Vencidas',           tit: '⛔ Facturas Vencidas',   heads: ['N° Factura', 'Vencimiento', 'Estatus', 'Monto Base', 'IVA', 'Por Pagar'], campos: ['nro', 'fvStr', 'estatus', 'base', 'iva', 'porPagar'], num: [3, 4, 5] },
+            PORVENC: { nom: 'Por Vencer',         tit: '🗓️ Facturas Por Vencer', heads: ['N° Factura', 'Vencimiento', 'Estatus', 'Monto Base', 'IVA', 'Por Pagar'], campos: ['nro', 'fvStr', 'estatus', 'base', 'iva', 'porPagar'], num: [3, 4, 5] },
+            NC:      { nom: 'Notas de Crédito',   tit: '💳 Notas de Crédito',    heads: ['N° Documento', 'Vencimiento', 'Estatus', 'Monto'], campos: ['nro', 'fvStr', 'estatus', 'monto'], num: [3] },
+            PEND:    { nom: 'Pendientes',         tit: '📂 Documentos Pendientes', heads: ['N° Factura', 'Vencimiento', 'Estatus', 'Observación', 'Monto Base', 'IVA'], campos: ['nro', 'fvStr', 'estatus', 'obs', 'base', 'iva'], num: [4, 5] }
+        };
+        const ORDEN_REPORTE = ['VENC', 'PORVENC', 'NC', 'PEND'];
+
+        // Arma las filas (aoa) + metadatos de una hoja (un año).
+        function construirHojaAnio(anio, recs, multiCliente, etiqueta, tipoFiltro) {
+            const maxCols = 6, rows = [], merges = [];
+            const fill = a => { const x = a.slice(); for (let i = 0; i < maxCols; i++) if (x[i] === undefined) x[i] = ''; return x.slice(0, maxCols); };
+            const push = (vals, meta, numCols) => { rows.push({ vals: fill(vals), meta: meta || 'data', numCols: numCols || [] }); return rows.length - 1; };
+            const mergeFull = r => merges.push({ s: { r: r, c: 0 }, e: { r: r, c: maxCols - 1 } });
+            const mergeLabel = (r, f) => { if (f > 1) merges.push({ s: { r: r, c: 0 }, e: { r: r, c: f - 1 } }); };
+
+            let r = push(['REPORTE DE COBRANZA'], 'title'); mergeFull(r);
+            const pref = tipoFiltro === 'cliente' ? 'Cliente: ' : tipoFiltro === 'vendedor' ? 'Vendedor: ' : '';
+            r = push([pref + etiqueta + '   ·   Año ' + anio + '   ·   Generado ' + new Date().toLocaleDateString('es-VE')], 'sub'); mergeFull(r);
+            push([''], 'blank');
+
+            let totPorPagarAnio = 0;
+            ORDEN_REPORTE.forEach(cat => {
+                const cfg = CFG_REPORTE[cat];
+                const recsCat = recs.filter(x => x.categoria === cat);
+                if (!recsCat.length) return;
+                r = push([cfg.tit], 'factTitle'); mergeFull(r);
+                push(cfg.heads, 'header');
+                const sumSec = {}; cfg.num.forEach(ci => sumSec[ci] = 0);
+                const pintar = rec => {
+                    const vals = cfg.campos.map(c => rec[c]);
+                    cfg.num.forEach(ci => sumSec[ci] += (Number(rec[cfg.campos[ci]]) || 0));
+                    if (cat === 'VENC' || cat === 'PORVENC') totPorPagarAnio += (Number(rec.porPagar) || 0);
+                    push(vals, 'data', cfg.num);
+                };
+                if (multiCliente) {
+                    const porCliente = {};
+                    recsCat.forEach(x => { (porCliente[x.cliente] = porCliente[x.cliente] || []).push(x); });
+                    Object.keys(porCliente).sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' })).forEach(cli => {
+                        r = push(['👤 ' + cli], 'clienteHdr'); mergeFull(r);
+                        const sumCli = {}; cfg.num.forEach(ci => sumCli[ci] = 0);
+                        porCliente[cli].slice().sort(ordenFechaAsc).forEach(rec => { cfg.num.forEach(ci => sumCli[ci] += (Number(rec[cfg.campos[ci]]) || 0)); pintar(rec); });
+                        const subVals = []; subVals[0] = 'Subtotal — ' + cli; cfg.num.forEach(ci => subVals[ci] = sumCli[ci]);
+                        r = push(subVals, 'subtot', cfg.num); mergeLabel(r, cfg.num[0]);
+                    });
+                } else {
+                    recsCat.slice().sort(ordenFechaAsc).forEach(pintar);
+                }
+                const totVals = []; totVals[0] = 'TOTAL ' + cfg.nom; cfg.num.forEach(ci => totVals[ci] = sumSec[ci]);
+                r = push(totVals, 'sectot', cfg.num); mergeLabel(r, cfg.num[0]);
+                push([''], 'blank');
             });
 
+            const hv = []; hv[0] = 'TOTAL A COBRAR (Vencidas + Por Vencer) — Año ' + anio; hv[5] = totPorPagarAnio;
+            r = push(hv, 'resumenAnio', [5]); mergeLabel(r, 5);
             return { rows: rows, merges: merges, maxCols: maxCols };
         }
 
+        function estilarHojaReporte(XS, ws, built) {
+            const thin = { style: 'thin', color: { rgb: 'CBD5E1' } };
+            const bAll = { top: thin, bottom: thin, left: thin, right: thin };
+            built.rows.forEach((ro, ri) => {
+                for (let ci = 0; ci < built.maxCols; ci++) {
+                    const addr = XS.utils.encode_cell({ r: ri, c: ci });
+                    if (!ws[addr]) ws[addr] = { t: 's', v: '' };
+                    const cell = ws[addr]; const m = ro.meta;
+                    const esNum = ro.numCols && ro.numCols.indexOf(ci) > -1;
+                    const alinea = { horizontal: ci === 0 ? 'left' : (esNum ? 'right' : 'center'), vertical: 'center' };
+                    if (m === 'title') cell.s = { font: { bold: true, sz: 15, color: { rgb: '0F172A' } }, alignment: { horizontal: 'left' } };
+                    else if (m === 'sub') cell.s = { font: { sz: 10, color: { rgb: '475569' } }, alignment: { horizontal: 'left' } };
+                    else if (m === 'blank') cell.s = {};
+                    else if (m === 'factTitle') cell.s = { font: { bold: true, sz: 11, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '0F766E' } }, alignment: { horizontal: 'left' } };
+                    else if (m === 'header') cell.s = { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '334155' } }, border: bAll, alignment: { horizontal: ci === 0 ? 'left' : 'center', vertical: 'center' } };
+                    else if (m === 'clienteHdr') cell.s = { font: { bold: true, sz: 11, color: { rgb: '1E3A8A' } }, fill: { fgColor: { rgb: 'DBEAFE' } }, alignment: { horizontal: 'left' } };
+                    else if (m === 'subtot') cell.s = { border: bAll, alignment: alinea, font: { bold: true }, fill: { fgColor: { rgb: 'F1F5F9' } } };
+                    else if (m === 'sectot') cell.s = { border: bAll, alignment: alinea, font: { bold: true, color: { rgb: '0F172A' } }, fill: { fgColor: { rgb: 'E2E8F0' } } };
+                    else if (m === 'resumenAnio') cell.s = { border: bAll, alignment: alinea, font: { bold: true, sz: 12, color: { rgb: '1E3A8A' } }, fill: { fgColor: { rgb: 'FEF9C3' } } };
+                    else cell.s = { border: bAll, alignment: alinea };
+                    if (esNum && typeof cell.v === 'number') { cell.t = 'n'; cell.s.numFmt = '#,##0.00'; }
+                }
+            });
+        }
+
         async function generarReporteExcel() {
-            const vista = document.getElementById('vistaDatos');
-            if (!vista || vista.classList.contains('hidden')) { alert('Primero carga el archivo de cuentas por cobrar para generar el reporte.'); return; }
-            const data = construirFilasReporte();
-            const nombre = 'Reporte_Cobranza_' + new Date().toISOString().slice(0, 10) + '.xlsx';
+            const info = recolectarPendientes();
+            if (!info) return;
+            if (!info.recs.length) { alert('No hay facturas pendientes para exportar con los filtros actuales.'); return; }
             let XS; try { XS = await cargarXlsxStyle(); } catch (e) { XS = null; }
             const lib = XS || window.XLSX;
-            const ws = lib.utils.aoa_to_sheet(data.rows.map(r => r.vals));
-            const cols = []; for (let c = 0; c < data.maxCols; c++) cols.push({ wch: c === 0 ? 30 : 15 });
-            ws['!cols'] = cols;
-            ws['!merges'] = data.merges;
-            if (XS) {
-                const thin = { style: 'thin', color: { rgb: 'CBD5E1' } };
-                const bAll = { top: thin, bottom: thin, left: thin, right: thin };
-                data.rows.forEach((ro, ri) => {
-                    for (let ci = 0; ci < data.maxCols; ci++) {
-                        const addr = XS.utils.encode_cell({ r: ri, c: ci });
-                        if (!ws[addr]) ws[addr] = { t: 's', v: '' };
-                        const cell = ws[addr]; const m = ro.meta;
-                        const esNum = ro.numCols && ro.numCols.indexOf(ci) > -1;
-                        const alinea = { horizontal: ci === 0 ? 'left' : (esNum ? 'right' : 'center'), vertical: 'center' };
-                        if (m === 'title') cell.s = { font: { bold: true, sz: 15, color: { rgb: '0F172A' } }, alignment: { horizontal: 'left' } };
-                        else if (m === 'sub') cell.s = { font: { sz: 10, color: { rgb: '475569' } }, alignment: { horizontal: 'left' } };
-                        else if (m === 'blank') cell.s = {};
-                        else if (m === 'factTitle') cell.s = { font: { bold: true, sz: 11, color: { rgb: '0F172A' } }, fill: { fgColor: { rgb: 'E2E8F0' } }, alignment: { horizontal: 'left' } };
-                        else if (m === 'header') cell.s = { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '0F766E' } }, border: bAll, alignment: { horizontal: ci === 0 ? 'left' : 'center', vertical: 'center' } };
-                        else if (m === 'resumen') { cell.s = { border: bAll, alignment: alinea }; if (ci === 0) cell.s.font = { bold: true }; }
-                        else cell.s = { border: bAll, alignment: alinea };
-                        if (esNum && typeof cell.v === 'number') { cell.t = 'n'; cell.s.numFmt = (ro.headsRef && /tasa/i.test(ro.headsRef[ci] || '')) ? '#,##0.0000' : '#,##0.00'; }
-                    }
-                });
-            } else {
-                data.rows.forEach((ro, ri) => (ro.numCols || []).forEach(ci => {
-                    const addr = lib.utils.encode_cell({ r: ri, c: ci });
-                    if (ws[addr] && typeof ws[addr].v === 'number') { ws[addr].t = 'n'; ws[addr].z = '#,##0.00'; }
-                }));
-            }
-            const wb = lib.utils.book_new(); lib.utils.book_append_sheet(wb, ws, 'Reporte de Cobranza');
-            lib.writeFile(wb, nombre);
+            const wb = lib.utils.book_new();
+            const usados = {};
+            info.anios.forEach(anio => {
+                const built = construirHojaAnio(anio, info.recs.filter(r => r.anio === anio), info.multiCliente, info.etiqueta, info.tipoFiltro);
+                const ws = lib.utils.aoa_to_sheet(built.rows.map(r => r.vals));
+                const cols = []; for (let c = 0; c < built.maxCols; c++) cols.push({ wch: c === 0 ? 34 : 15 });
+                ws['!cols'] = cols; ws['!merges'] = built.merges;
+                if (XS) estilarHojaReporte(XS, ws, built);
+                else built.rows.forEach((ro, ri) => (ro.numCols || []).forEach(ci => { const a = lib.utils.encode_cell({ r: ri, c: ci }); if (ws[a] && typeof ws[a].v === 'number') { ws[a].t = 'n'; ws[a].z = '#,##0.00'; } }));
+                let hoja = String(anio).replace(/[:\\\/?*\[\]]/g, '').slice(0, 28) || 'Año';
+                let n = 1, base = hoja; while (usados[hoja]) hoja = (base + ' (' + (++n) + ')').slice(0, 31); usados[hoja] = 1;
+                lib.utils.book_append_sheet(wb, ws, hoja);
+            });
+            const slug = (info.etiqueta || 'General').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'General';
+            lib.writeFile(wb, 'Cobranza_' + slug + '_' + new Date().toISOString().slice(0, 10) + '.xlsx');
         }
 
         function descargarCalcPDF() {
