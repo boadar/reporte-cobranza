@@ -192,7 +192,7 @@
     <div class="container">
         <header class="no-print">
             <div>
-                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v97</span></h1>
+                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v98</span></h1>
                 <p>Análisis interno en tiempo real sin transferencia de datos.</p>
             </div>
             
@@ -2480,6 +2480,7 @@ function ejecutarEditarCobro() {
                 const estatus = String(fila['ESTATUS'] || '').trim().toUpperCase();
                 const obs = String(fila['Observacion'] || '').trim();
                 const secretario = String(fila['Secretario de ventas'] || '').trim();
+                const codigo = String(fila['Codigo'] || '').trim();
                 const montoOrig = montoCampo(fila['Total Fac X Pagar']);
                 const base = montoCampo(fila['Base']);
                 const iva = montoCampo(fila['IVA']);
@@ -2496,7 +2497,7 @@ function ejecutarEditarCobro() {
                     const esVenc = clon && estatus === 'PENDIENTE' && clon.getTime() < hoy.getTime();
                     categoria = esVenc ? 'VENC' : 'PORVENC';
                 }
-                recs.push({ anio, categoria, cliente: String(cliente), secretario, nro, fvStr, fecha: fv, estatus: estatus || 'PENDIENTE', obs, base, iva, monto: montoOrig, porPagar });
+                recs.push({ anio, categoria, cliente: String(cliente), codigo, secretario, nro, fvStr, fecha: fv, estatus: estatus || 'PENDIENTE', obs, base, iva, monto: montoOrig, porPagar });
             });
             // Contexto del filtro -> título y nombre de archivo
             const term = (document.getElementById('inputBusqueda') ? document.getElementById('inputBusqueda').value : '').trim();
@@ -2527,11 +2528,13 @@ function ejecutarEditarCobro() {
             const mergeFull = r => merges.push({ s: { r: r, c: 0 }, e: { r: r, c: maxCols - 1 } });
             const mergeLabel = (r, f) => { if (f > 1) merges.push({ s: { r: r, c: 0 }, e: { r: r, c: f - 1 } }); };
             const vendoresDe = lista => Array.from(new Set((lista || []).map(x => x.secretario).filter(Boolean))).join(', ');
+            const codigosDe = lista => Array.from(new Set((lista || []).map(x => x.codigo).filter(Boolean))).join(', ');
 
             let r = push(['REPORTE DE COBRANZA'], 'title'); mergeFull(r);
             const pref = tipoFiltro === 'cliente' ? 'Cliente: ' : tipoFiltro === 'vendedor' ? 'Vendedor: ' : '';
+            const codSub = (tipoFiltro === 'cliente') ? codigosDe(recs) : '';
             const vendSub = (tipoFiltro === 'cliente') ? vendoresDe(recs) : '';
-            const etiquetaSub = etiqueta + (vendSub ? ' - Secretario de ventas: ' + vendSub : '');
+            const etiquetaSub = (codSub ? codSub + ' ' : '') + etiqueta + (vendSub ? ' - Vendedor: ' + vendSub : '');
             r = push([pref + etiquetaSub + '   ·   Año ' + anio + '   ·   Generado ' + new Date().toLocaleDateString('es-VE')], 'sub'); mergeFull(r);
             push([''], 'blank');
 
@@ -2554,7 +2557,8 @@ function ejecutarEditarCobro() {
                     recsCat.forEach(x => { (porCliente[x.cliente] = porCliente[x.cliente] || []).push(x); });
                     Object.keys(porCliente).sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' })).forEach(cli => {
                         const vendCli = vendoresDe(porCliente[cli]);
-                        r = push(['👤 ' + cli + (vendCli ? ' - Secretario de ventas: ' + vendCli : '')], 'clienteHdr'); mergeFull(r);
+                        const codCli = codigosDe(porCliente[cli]);
+                        r = push(['👤 ' + (codCli ? codCli + ' ' : '') + cli + (vendCli ? ' - Vendedor: ' + vendCli : '')], 'clienteHdr'); mergeFull(r);
                         const sumCli = {}; cfg.num.forEach(ci => sumCli[ci] = 0);
                         porCliente[cli].slice().sort(ordenFechaAsc).forEach(rec => { cfg.num.forEach(ci => sumCli[ci] += (Number(rec[cfg.campos[ci]]) || 0)); pintar(rec); });
                         const subVals = []; subVals[0] = 'Subtotal — ' + cli; cfg.num.forEach(ci => subVals[ci] = sumCli[ci]);
