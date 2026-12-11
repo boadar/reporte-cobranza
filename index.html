@@ -192,7 +192,7 @@
     <div class="container">
         <header class="no-print">
             <div>
-                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v101</span></h1>
+                <h1>Control de Cobranza Local <span style="font-size:.5em;font-weight:400;opacity:.55;vertical-align:middle">v102</span></h1>
                 <p>Análisis interno en tiempo real sin transferencia de datos.</p>
             </div>
             
@@ -1289,7 +1289,45 @@
             });
         }
 
+        // ===== Ejecutivos de ventas dados de baja =====
+        // Estos vendedores ya no se muestran en la app:
+        //  - Sus documentos POR COBRAR (no PAGADO) se reasignan a "Gerencia de Ventas".
+        //  - Sus documentos COBRADOS (PAGADO) quedan iguales, pero sin mostrar el ejecutivo (se deja en blanco).
+        // Se compara por clave normalizada (sin acentos, minúsculas, espacios colapsados) para tolerar
+        // diferencias de mayúsculas/acentos/espacios en el ERP.
+        const VENDEDORES_DADOS_DE_BAJA = new Set([
+            'alfredo jose ollarve', 'begssi marquez', 'carlos ortiz',
+            'deivis rafael quintana orozco', 'dilybet zualy rivero', 'gerardo molina',
+            'johan alberto florez', 'lorena del valle davila', 'maria ysabel ramirez',
+            'moralis josefina lara berenguel', 'rosa n cabrera'
+        ]);
+        function claveVendedor(s) {
+            return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+        }
+        // Valor exacto de "Gerencia de Ventas" tal como viene en los datos (puede traer doble espacio);
+        // se reusa ese mismo texto para que los reasignados caigan en el mismo grupo del filtro.
+        function valorCanonicoGerencia() {
+            const conteo = {};
+            (registrosOriginales || []).forEach(f => {
+                const v = String(f['Secretario de ventas'] || '');
+                if (claveVendedor(v) === 'gerencia de ventas') conteo[v] = (conteo[v] || 0) + 1;
+            });
+            let mejor = '', max = -1;
+            for (const v in conteo) if (conteo[v] > max) { max = conteo[v]; mejor = v; }
+            return mejor || 'Gerencia de Ventas';
+        }
+        function normalizarVendedoresDadosDeBaja() {
+            const gerencia = valorCanonicoGerencia();
+            (registrosOriginales || []).forEach(fila => {
+                if (VENDEDORES_DADOS_DE_BAJA.has(claveVendedor(fila['Secretario de ventas']))) {
+                    const estatus = String(fila['ESTATUS'] || '').trim().toUpperCase();
+                    fila['Secretario de ventas'] = (estatus === 'PAGADO') ? '' : gerencia;
+                }
+            });
+        }
+
         function inicializarInterfazConDatos() {
+            if (typeof snapshotDatosInyectados === 'undefined') normalizarVendedoresDadosDeBaja();
             configurarSelectorSecretarios();
             configurarBotonesAnios();
 
